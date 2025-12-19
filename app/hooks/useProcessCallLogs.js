@@ -45,6 +45,7 @@ export default function useProcessCallLogs() {
 
   const fetchCallLogsForNumber = async (phoneNumber) => {
     try {
+      console.log(`Fetching call logs for number`);
       if (Platform.OS !== "android") return [];
 
       const granted = await PermissionsAndroid.request(
@@ -79,6 +80,7 @@ export default function useProcessCallLogs() {
   };
 
   const formatCallLogsForApi = (callLogs, leadId) => {
+    console.log("Formatting call logs for API:", callLogs);
     return callLogs.map((log) => ({
       leadId,
       callStartTime: log.timestamp,
@@ -88,6 +90,7 @@ export default function useProcessCallLogs() {
   };
 
   const processNextCallLog = async () => {
+    console.log("Starting to process call logs");
     if (!pendingCallLogsRef.current?.length || isProcessing.current) return;
 
     isProcessing.current = true;
@@ -145,6 +148,7 @@ export default function useProcessCallLogs() {
   };
 
   const processPendingLogs = useCallback(() => {
+    console.log("****Initiating processing of pending call logs****", pendingCallLogsRef.current);
     if (pendingCallLogsRef.current?.length > 0) {
       console.log("Attempting to process pending logs");
       processNextCallLog();

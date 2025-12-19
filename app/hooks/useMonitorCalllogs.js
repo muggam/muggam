@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useDispatch } from "react-redux"; // Import useDispatch
 import {
   AppState,
   PermissionsAndroid,
@@ -8,6 +9,8 @@ import {
 import NetInfo from "@react-native-community/netinfo";
 import useProcessCallLogs from "./useProcessCallLogs";
 import { useSelector } from "react-redux";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import CallLogs from "react-native-call-log";
 
 const { CallStateModule } = NativeModules;
 const callStateEmitter = new NativeEventEmitter(CallStateModule);
@@ -20,12 +23,15 @@ export default function useMonitorCalllogs() {
   const lastProcessedTimeRef = useRef(0);
   const isConnectedRef = useRef(true);
   const isCallActiveRef = useRef(false); // Track if a call is ongoing
+  const debouncedProcessCallLogsRef = useRef(null);
+  const dispatch = useDispatch(); 
 
   useEffect(() => {
     pendingCallLogsRef.current = pendingCallLogs;
   }, [pendingCallLogs]);
 
   const normalizePhoneNumber = (phone) => {
+    console.log(`Normalizing phone number: ${phone}`);
     if (!phone) return "";
     let cleanNumber = phone.replace(/\D/g, "");
     if (cleanNumber.length === 10) return `+91${cleanNumber}`;
@@ -35,6 +41,7 @@ export default function useMonitorCalllogs() {
   };
 
   const debounce = (func, delay) => {
+    console.log(`Creating debounced function with delay: ${delay}ms`);
     let timeoutId;
     return (...args) => {
       clearTimeout(timeoutId);
@@ -42,19 +49,53 @@ export default function useMonitorCalllogs() {
     };
   };
 
-  const debouncedProcessCallLogs = debounce(() => {
-    const now = Date.now();
-    if (
-      now - lastProcessedTimeRef.current > 5000 &&
-      isConnectedRef.current &&
-      !isCallActiveRef.current // Only process if no call is active
-    ) {
-      processCallLogs();
-      lastProcessedTimeRef.current = now;
-    } else if (isCallActiveRef.current) {
-      console.log("Call is active, delaying log processing until call ends...");
-    }
-  }, 2000);
+  useEffect(() => {
+    debouncedProcessCallLogsRef.current = debounce(() => {
+      console.log("Debounced call log processing triggered");
+      const now = Date.now();
+      if (
+        now - lastProcessedTimeRef.current > 5000 &&
+        isConnectedRef.current &&
+        !isCallActiveRef.current // Only process if no call is active
+      ) {
+        processCallLogs();
+        lastProcessedTimeRef.current = now;
+      } else if (isCallActiveRef.current) {
+        console.log("Call is active, delaying log processing until call ends...");
+      }
+    }, 2000);
+  }, [processCallLogs]);
+
+   useEffect(() => {
+    const loadCallLogsOnAppStart = async () => {
+      try {
+        // Retrieve the last processed timestamp from AsyncStorage
+        const lastProcessedTime = await AsyncStorage.getItem("lastProcessedTime");
+        const lastTimestamp = lastProcessedTime ? parseInt(lastProcessedTime, 10) : 0;
+
+        console.log(`Last processed timestamp: ${lastTimestamp}`);
+
+        // Fetch call logs since the last processed timestamp
+        const callLogs = await CallLogs.load(100); // Fetch the latest 100 logs
+        const newLogs = callLogs.filter(
+          (log) => parseInt(log.timestamp, 10) > lastTimestamp
+        );
+
+        console.log(`Fetched ${newLogs.length} new call logs`);
+
+        // Store the new logs in the Redux store
+        if (newLogs.length > 0) {
+          dispatch(setPendingCallLogs(newLogs)); // Assuming you have a Redux action for this
+          const latestTimestamp = Math.max(...newLogs.map((log) => parseInt(log.timestamp, 10)));
+          await AsyncStorage.setItem("lastProcessedTime", latestTimestamp.toString());
+        }
+      } catch (error) {
+        console.error("Error loading call logs on app start:", error);
+      }
+    };
+
+    loadCallLogsOnAppStart();
+  }, [dispatch, processCallLogs]);
 
   useEffect(() => {
     const requestPermissions = async () => {
@@ -108,7 +149,7 @@ export default function useMonitorCalllogs() {
         isConnectedRef.current = state.isConnected;
         if (state.isConnected && !isCallActiveRef.current) {
           console.log("Internet reconnected, processing pending logs...");
-          debouncedProcessCallLogs();
+          debouncedProcessCallLogsRef.current?.();
         } else if (!state.isConnected) {
           console.log("Internet disconnected, waiting for reconnection...");
         } else {
@@ -119,13 +160,16 @@ export default function useMonitorCalllogs() {
       const appStateSubscription = AppState.addEventListener(
         "change",
         (nextAppState) => {
-          if (
-            appState.current.match(/inactive|background/) &&
-            nextAppState === "active"
-          ) {
+          console.log(`App state changed to ${nextAppState}`);
+
+          const isAppComingToForeground =
+            (appState.current === "inactive" || appState.current === "background") &&
+            nextAppState === "active";
+
+          if (isAppComingToForeground) {
             console.log("App resumed, checking call logs...");
             if (!isCallActiveRef.current) {
-              debouncedProcessCallLogs(); // Only process if no call is active
+              debouncedProcessCallLogsRef.current?.(); // Only process if no call is active
             } else {
               console.log(
                 "Call is active, skipping log processing until call ends..."
@@ -136,7 +180,9 @@ export default function useMonitorCalllogs() {
         }
       );
 
-      debouncedProcessCallLogs();
+      
+
+      debouncedProcessCallLogsRef.current?.();
 
       return () => {
         appStateSubscription.remove();
